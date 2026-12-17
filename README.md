@@ -221,14 +221,14 @@ If successful, you'll see: `MCP server for Bring! API v<version> is running on S
 
 `build/src/http.js` serves the same tools over Streamable HTTP for a client that must not see the Bring! credentials, for example an agent running as another system user. It reads its configuration from the environment only (no `.env` file):
 
-| Variable                           | Meaning                                                                            |
-| ---------------------------------- | ---------------------------------------------------------------------------------- |
-| `BRING_EMAIL`, `BRING_PASSWORD`    | Bring! credentials (required)                                                      |
-| `BRING_MCP_TOKEN`                  | Bearer token the client must send, at least 32 characters (required)               |
-| `BRING_MCP_ALLOWED_TOOLS`          | Comma-separated tool names to expose (required; unlisted tools are not registered) |
-| `BRING_MCP_HOST`, `BRING_MCP_PORT` | Loopback address (`127.0.0.1` or `::1`) and port, default `127.0.0.1:8765`         |
+| Variable                           | Meaning                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `BRING_EMAIL`, `BRING_PASSWORD`    | Bring! credentials (required)                                                                                    |
+| `BRING_MCP_TOKEN`                  | Bearer token the client must send, at least 32 characters (required)                                             |
+| `BRING_MCP_ALLOWED_TOOLS`          | Comma-separated tool names to expose (required; unlisted tools are not registered, unknown names stop the start) |
+| `BRING_MCP_HOST`, `BRING_MCP_PORT` | Loopback address (`127.0.0.1` or `::1`) and port, default `127.0.0.1:8765`                                       |
 
-The endpoint is `http://127.0.0.1:8765/mcp`. Requests without the token get `401`, foreign `Host` or `Origin` headers `403`, bodies over 1 MiB `413`. The client connects with the header `Authorization: Bearer <token>`.
+The endpoint is `http://127.0.0.1:8765/mcp`. Requests without the token get `401`, foreign `Host` or `Origin` headers `403`, bodies over 8 MiB `413`. The client connects with the header `Authorization: Bearer <token>`. A `notifications/cancelled` message stops the running call it names. The same allowlist variable also restricts the stdio mode when it is set; left unset there, every tool is exposed.
 
 ---
 
