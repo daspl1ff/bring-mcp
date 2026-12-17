@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { BringService } from '../src/bringClient';
 import { requestSignal } from '../src/cancellation';
 import { isAuthorized, MAX_BODY_BYTES, resolveHttpConfig, startHttpServer, type HttpConfig } from '../src/http';
-import { createBringServer } from '../src/server';
+import { createBringServer, resolveToolAllowlist } from '../src/server';
 
 const token = 'x'.repeat(40);
 const base = {
@@ -48,9 +48,17 @@ describe('HTTP mode configuration', () => {
 });
 
 describe('tool allowlist', () => {
-  const names = (allowed?: string[]) =>
+  const previous = process.env.BRING_MCP_ALLOWED_TOOLS;
+  const setEnv = (value: string | undefined) => {
+    if (value === undefined) delete process.env.BRING_MCP_ALLOWED_TOOLS;
+    else process.env.BRING_MCP_ALLOWED_TOOLS = value;
+  };
+  beforeEach(() => setEnv(undefined));
+  afterAll(() => setEnv(previous));
+
+  const names = (...allowed: [] | [string[] | undefined]) =>
     Object.keys(
-      (createBringServer({} as BringService, 'test', allowed) as unknown as { _registeredTools: object })
+      (createBringServer({} as BringService, 'test', ...allowed) as unknown as { _registeredTools: object })
         ._registeredTools,
     ).sort();
 
@@ -64,6 +72,19 @@ describe('tool allowlist', () => {
     expect(names(['loadLists'])).toEqual(['loadLists']);
     expect(names(undefined).length).toBeGreaterThan(10);
   });
+
+  it('follows BRING_MCP_ALLOWED_TOOLS when no list is passed', () => {
+    expect(names().length).toBeGreaterThan(10);
+    setEnv('getItems, loadLists');
+    expect(names()).toEqual(['getItems', 'loadLists']);
+  });
+
+  it('stops the stdio start for an empty or unknown allowlist', () => {
+    expect(resolveToolAllowlist({})).toBeUndefined();
+    expect(resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: 'getItems' })).toEqual(['getItems']);
+    expect(() => resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: ' ' })).toThrow(/lists no tools/);
+    expect(() => resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: 'loadList' })).toThrow(/Unknown tools/);
+  });
 });
 
 describe('HTTP mode server', () => {
@@ -71,9 +92,7 @@ describe('HTTP mode server', () => {
   let close: () => void;
   let port: number;
   let url: string;
-  let batchAborted = false;
-  let batchStarted: () => void;
-  const started = new Promise<void>((resolve) => (batchStarted = resolve));
+  const batch = { started: 0, aborted: 0 };
 
   const client = {
     loadLists: async () => ({ lists: [] }),
@@ -82,12 +101,17 @@ describe('HTTP mode server', () => {
       new Promise((_, reject) => {
         const signal = requestSignal.getStore();
         signal?.addEventListener('abort', () => {
-          batchAborted = true;
+          batch.aborted++;
           reject(signal.reason);
         });
-        batchStarted();
+        batch.started++;
       }),
   } as unknown as BringService;
+
+  const until = async (condition: () => boolean) => {
+    for (let i = 0; i < 300 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(condition()).toBe(true);
+  };
 
   beforeAll(async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -112,8 +136,24 @@ describe('HTTP mode server', () => {
     'MCP-Protocol-Version': '2025-06-18',
     Authorization: `Bearer ${token}`,
   };
-  const post = (body: unknown, extra: Record<string, string> = {}) =>
-    fetch(url, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
+  const post = (body: unknown, extra: Record<string, string> = {}, signal?: AbortSignal) =>
+    fetch(url, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body), signal });
+  // Writes to one list run one after another, so parallel calls use different lists.
+  const startBatch = (id: string, signal?: AbortSignal, list = listUuid) =>
+    post(
+      {
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'saveItemBatch', arguments: { listUuid: list, items: [{ itemName: 'Milch' }] } },
+      },
+      {},
+      signal,
+    )
+      .then((response) => response.text())
+      .catch(() => '');
+  const cancel = (requestId: string, extra: Record<string, string> = {}) =>
+    post({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'test' } }, extra);
   const rpc = async (body: unknown) => {
     const text = await (await post(body)).text();
     return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
@@ -159,7 +199,11 @@ describe('HTTP mode server', () => {
     expect(called.result?.isError ?? !!called.error).toBe(true);
   });
 
-  it('answers 413 for oversized bodies and keeps serving', async () => {
+  it('accepts bodies up to 8 MiB and answers 413 above, then keeps serving', async () => {
+    expect(MAX_BODY_BYTES).toBe(8 * 1024 * 1024);
+    const medium = await post({ ...listTools, params: { _meta: { pad: 'a'.repeat(2 * 1024 * 1024) } } });
+    expect(medium.status).toBe(200);
+    await medium.text();
     const big = await fetch(url, {
       method: 'POST',
       headers,
@@ -171,22 +215,32 @@ describe('HTTP mode server', () => {
   });
 
   it('cancels a running call on notifications/cancelled', async () => {
-    const call = post({
-      jsonrpc: '2.0',
-      id: 'batch-1',
-      method: 'tools/call',
-      params: { name: 'saveItemBatch', arguments: { listUuid, items: [{ itemName: 'Milch' }] } },
-    })
-      .then((response) => response.text())
-      .catch(() => '');
-    await started;
-    const cancel = await post({
-      jsonrpc: '2.0',
-      method: 'notifications/cancelled',
-      params: { requestId: 'batch-1', reason: 'test' },
-    });
-    expect(cancel.status).toBe(202);
+    const call = startBatch('batch-1');
+    await until(() => batch.started === 1);
+    // A cancellation the SDK rejects must not stop the call.
+    expect((await cancel('batch-1', { 'Content-Type': 'text/plain' })).status).toBe(415);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(batch.aborted).toBe(0);
+    expect((await cancel('batch-1')).status).toBe(202);
     await call;
-    expect(batchAborted).toBe(true);
+    expect(batch.aborted).toBe(1);
+  });
+
+  it('leaves calls running when the cancelled id is ambiguous', async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const calls = [
+      startBatch('dup', first.signal),
+      startBatch('dup', second.signal, '00000000-0000-4000-8000-000000000001'),
+    ];
+    await until(() => batch.started === 3);
+    expect((await cancel('dup')).status).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(batch.aborted).toBe(1);
+    // A client that disconnects still stops its own call.
+    first.abort();
+    second.abort();
+    await Promise.all(calls);
+    await until(() => batch.aborted === 3);
   });
 });

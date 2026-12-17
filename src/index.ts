@@ -4,7 +4,7 @@ import 'dotenv/config';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { BringClient } from './bringClient.js';
 import { readPackageVersion } from './packageInfo.js';
-import { createBringServer } from './server.js';
+import { createBringServer, resolveToolAllowlist } from './server.js';
 
 export type BringCredentials = {
   email: string;
@@ -38,7 +38,8 @@ export function main(): void {
   }
 
   const version = readPackageVersion();
-  serveStdio(() => createBringServer(new BringClient(credentials.email, credentials.password), version), {
+  const allowedTools = resolveToolAllowlist();
+  serveStdio(() => createBringServer(new BringClient(credentials.email, credentials.password), version, allowedTools), {
     legacy: 'serve',
     onerror: (error) => console.error('MCP transport error:', error),
   });

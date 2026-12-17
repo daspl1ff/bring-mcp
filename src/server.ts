@@ -50,3 +50,15 @@ export function createBringServer(
   if (unknown.length > 0) throw new Error(`Unknown tools in allowlist: ${unknown.join(', ')}`);
   return server;
 }
+
+/**
+ * Reads BRING_MCP_ALLOWED_TOOLS for a startup check: unset = every tool; set but empty or with an
+ * unknown name throws, so a misconfigured server stops instead of starting with no or fewer tools.
+ */
+export function resolveToolAllowlist(env: Record<string, string | undefined> = process.env): string[] | undefined {
+  const allowedTools = toolAllowlistFromEnv(env);
+  if (allowedTools?.length === 0) throw new Error('BRING_MCP_ALLOWED_TOOLS is set but lists no tools.');
+  // Registration does not touch the client, so a stub is enough to validate the names.
+  if (allowedTools) createBringServer({} as BringService, 'check', allowedTools);
+  return allowedTools;
+}
