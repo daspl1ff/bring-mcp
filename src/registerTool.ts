@@ -68,6 +68,10 @@ export function registerTool<TInput extends ToolInputSchema, TOutput extends Too
     formatText,
   } = options;
 
+  // Optional allowlist (comma-separated tool names). Unset = all tools, as upstream.
+  const allowed = process.env.BRING_MCP_ALLOWED_TOOLS?.split(',').map((entry) => entry.trim());
+  if (allowed?.some(Boolean) && !allowed.includes(name)) return;
+
   const callback = async (args: z.output<TInput>, ctx?: ServerContext): Promise<CallToolResult> => {
     try {
       const action = () =>
