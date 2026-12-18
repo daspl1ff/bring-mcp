@@ -228,7 +228,7 @@ If successful, you'll see: `MCP server for Bring! API v<version> is running on S
 | `BRING_MCP_ALLOWED_TOOLS`          | Comma-separated tool names to expose (required; unlisted tools are not registered, unknown names stop the start) |
 | `BRING_MCP_HOST`, `BRING_MCP_PORT` | Loopback address (`127.0.0.1` or `::1`) and port, default `127.0.0.1:8765`                                       |
 
-The endpoint is `http://127.0.0.1:8765/mcp`. Requests without the token get `401`, foreign `Host` or `Origin` headers `403`, bodies over 8 MiB `413`. The client connects with the header `Authorization: Bearer <token>`. A `notifications/cancelled` message stops the running call it names; if several running calls share that id (the HTTP mode keeps no sessions), none is stopped. The same allowlist variable also restricts the stdio mode when it is set; left unset there, every tool is exposed, and set but empty or with an unknown name, the stdio server does not start.
+The endpoint is `http://127.0.0.1:8765/mcp`. Requests without the token get `401`, foreign `Host` or `Origin` headers `403`, bodies over 8 MiB `413`. The client connects with the header `Authorization: Bearer <token>`. To stop a running call, the client closes its request; `notifications/cancelled` is accepted but has no effect, because without sessions the server cannot tell which client's call an id belongs to. The same allowlist variable also restricts the stdio mode when it is set; left unset there, every tool is exposed, and set but empty or with an unknown name, the stdio server does not start.
 
 ---
 

@@ -72,18 +72,6 @@ async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
   return size <= MAX_BODY_BYTES ? Buffer.concat(chunks) : undefined;
 }
 
-function jsonRpcMessages(body: Buffer): Record<string, unknown>[] {
-  try {
-    const parsed: unknown = JSON.parse(body.toString('utf8'));
-    const list = Array.isArray(parsed) ? parsed : [parsed];
-    return list.filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object');
-  } catch {
-    return [];
-  }
-}
-
-const requestKey = (id: unknown) => (typeof id === 'string' || typeof id === 'number' ? JSON.stringify(id) : undefined);
-
 function toHeaders(req: IncomingMessage): Headers {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
@@ -123,23 +111,14 @@ export function startHttpServer(
     maxRequestBodySize: MAX_BODY_BYTES,
     onerror: (error) => console.error('MCP HTTP error:', error.message),
   });
-  // Stateless serving answers every POST with a fresh server instance, so a
-  // notifications/cancelled message never reaches the running call by itself.
-  // Abort that call's HTTP exchange instead; the SDK then closes its instance.
-  // Without sessions, clients share the id space: several running calls can carry
-  // the same id, so every id maps to all of them.
-  const inFlight = new Map<string, Set<AbortController>>();
-
+  // Cancellation: a client that closes the request stops its call (the SDK then closes
+  // that call's server instance). notifications/cancelled is accepted but cannot be
+  // mapped safely: without sessions, clients share the JSON-RPC id space, so a
+  // cancellation could hit another client's call.
   const server = createServer(async (req, res) => {
     const abort = new AbortController();
-    const registered: string[] = [];
     res.on('close', () => {
       if (!res.writableFinished) abort.abort();
-      for (const key of registered) {
-        const calls = inFlight.get(key);
-        calls?.delete(abort);
-        if (calls?.size === 0) inFlight.delete(key);
-      }
     });
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -164,29 +143,7 @@ export function startHttpServer(
         originValidationResponse(request, localhostAllowedOrigins());
       if (rejected) return send(res, rejected);
 
-      const cancelled: string[] = [];
-      for (const message of body ? jsonRpcMessages(body) : []) {
-        if (message.method === 'notifications/cancelled') {
-          const params = message.params as { requestId?: unknown } | undefined;
-          const key = requestKey(params?.requestId);
-          if (key) cancelled.push(key);
-        } else if (typeof message.method === 'string') {
-          const key = requestKey(message.id);
-          if (key) {
-            inFlight.set(key, (inFlight.get(key) ?? new Set()).add(abort));
-            registered.push(key);
-          }
-        }
-      }
-      const response = await handler.fetch(request);
-      // Act only on a cancellation the SDK accepted (202), and only when exactly one running
-      // call carries the id; an ambiguous id is left running rather than hitting the wrong call.
-      if (response.status === 202)
-        for (const key of cancelled) {
-          const calls = inFlight.get(key);
-          if (calls?.size === 1) for (const call of calls) call.abort();
-        }
-      send(res, response);
+      send(res, await handler.fetch(request));
     } catch (error) {
       console.error('HTTP request failed:', error instanceof Error ? error.message : error);
       if (!res.headersSent) plain(res, 500, 'Internal error');

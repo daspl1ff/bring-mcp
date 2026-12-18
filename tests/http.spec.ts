@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { BringService } from '../src/bringClient';
 import { requestSignal } from '../src/cancellation';
 import { isAuthorized, MAX_BODY_BYTES, resolveHttpConfig, startHttpServer, type HttpConfig } from '../src/http';
+import { main } from '../src/index';
 import { createBringServer, resolveToolAllowlist } from '../src/server';
 
 const token = 'x'.repeat(40);
@@ -84,6 +85,25 @@ describe('tool allowlist', () => {
     expect(resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: 'getItems' })).toEqual(['getItems']);
     expect(() => resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: ' ' })).toThrow(/lists no tools/);
     expect(() => resolveToolAllowlist({ BRING_MCP_ALLOWED_TOOLS: 'loadList' })).toThrow(/Unknown tools/);
+  });
+
+  it('checks the allowlist before the stdio server starts', () => {
+    const saved = { email: process.env.BRING_EMAIL, password: process.env.BRING_PASSWORD };
+    process.env.BRING_EMAIL = 'user@example.test';
+    process.env.BRING_PASSWORD = 'secret';
+    try {
+      setEnv('loadList');
+      expect(() => main()).toThrow(/Unknown tools/);
+      setEnv('');
+      expect(() => main()).toThrow(/lists no tools/);
+    } finally {
+      for (const [key, value] of [
+        ['BRING_EMAIL', saved.email],
+        ['BRING_PASSWORD', saved.password],
+      ] as const)
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
   });
 });
 
@@ -201,9 +221,9 @@ describe('HTTP mode server', () => {
 
   it('accepts bodies up to 8 MiB and answers 413 above, then keeps serving', async () => {
     expect(MAX_BODY_BYTES).toBe(8 * 1024 * 1024);
-    const medium = await post({ ...listTools, params: { _meta: { pad: 'a'.repeat(2 * 1024 * 1024) } } });
-    expect(medium.status).toBe(200);
-    await medium.text();
+    const nearLimit = await post({ ...listTools, params: { _meta: { pad: 'a'.repeat(MAX_BODY_BYTES - 1024) } } });
+    expect(nearLimit.status).toBe(200);
+    await nearLimit.text();
     const big = await fetch(url, {
       method: 'POST',
       headers,
@@ -214,33 +234,23 @@ describe('HTTP mode server', () => {
     expect((await post(listTools)).status).toBe(200);
   });
 
-  it('cancels a running call on notifications/cancelled', async () => {
-    const call = startBatch('batch-1');
-    await until(() => batch.started === 1);
-    // A cancellation the SDK rejects must not stop the call.
-    expect((await cancel('batch-1', { 'Content-Type': 'text/plain' })).status).toBe(415);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(batch.aborted).toBe(0);
-    expect((await cancel('batch-1')).status).toBe(202);
-    await call;
-    expect(batch.aborted).toBe(1);
-  });
-
-  it('leaves calls running when the cancelled id is ambiguous', async () => {
+  it('stops a call when its client disconnects, not on notifications/cancelled', async () => {
+    const before = { ...batch };
     const first = new AbortController();
     const second = new AbortController();
+    // Same id from two clients: a cancellation must not pick either of them.
     const calls = [
-      startBatch('dup', first.signal),
-      startBatch('dup', second.signal, '00000000-0000-4000-8000-000000000001'),
+      startBatch('dup', first.signal, '00000000-0000-4000-8000-000000000001'),
+      startBatch('dup', second.signal, '00000000-0000-4000-8000-000000000002'),
     ];
-    await until(() => batch.started === 3);
+    await until(() => batch.started === before.started + 2);
     expect((await cancel('dup')).status).toBe(202);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(batch.aborted).toBe(1);
-    // A client that disconnects still stops its own call.
+    expect(batch.aborted).toBe(before.aborted);
     first.abort();
+    await until(() => batch.aborted === before.aborted + 1);
     second.abort();
     await Promise.all(calls);
-    await until(() => batch.aborted === 3);
+    await until(() => batch.aborted === before.aborted + 2);
   });
 });
