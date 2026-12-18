@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import type { BringService } from './bringClient.js';
 import { readPackageVersion } from './packageInfo.js';
+import { restrictTools, toolAllowlistFromEnv, unknownAllowedTools } from './registerTool.js';
 import { registerCatalogTools } from './tools/catalogTools.js';
 import { registerItemTools } from './tools/itemTools.js';
 import { registerListTools } from './tools/listTools.js';
@@ -13,7 +14,15 @@ export const SERVER_INSTRUCTIONS = [
   "Item-changing tools update the user's live Bring! account. Respect the tool annotations and confirm destructive actions when the client requires it.",
 ].join(' ');
 
-export function createBringServer(bc: BringService, version = readPackageVersion()): McpServer {
+/**
+ * @param allowedTools Only these tools are registered. Defaults to BRING_MCP_ALLOWED_TOOLS;
+ *   undefined (variable unset) registers every tool. Unknown names throw (fail closed).
+ */
+export function createBringServer(
+  bc: BringService,
+  version = readPackageVersion(),
+  allowedTools: readonly string[] | undefined = toolAllowlistFromEnv(),
+): McpServer {
   const server = new McpServer(
     {
       name: 'bring-mcp',
@@ -31,10 +40,25 @@ export function createBringServer(bc: BringService, version = readPackageVersion
     },
   );
 
+  if (allowedTools) restrictTools(server, allowedTools);
   registerListTools(server, bc);
   registerItemTools(server, bc);
   registerUserTools(server, bc);
   registerCatalogTools(server, bc);
 
+  const unknown = unknownAllowedTools(server);
+  if (unknown.length > 0) throw new Error(`Unknown tools in allowlist: ${unknown.join(', ')}`);
   return server;
+}
+
+/**
+ * Reads BRING_MCP_ALLOWED_TOOLS for a startup check: unset = every tool; set but empty or with an
+ * unknown name throws, so a misconfigured server stops instead of starting with no or fewer tools.
+ */
+export function resolveToolAllowlist(env: Record<string, string | undefined> = process.env): string[] | undefined {
+  const allowedTools = toolAllowlistFromEnv(env);
+  if (allowedTools?.length === 0) throw new Error('BRING_MCP_ALLOWED_TOOLS is set but lists no tools.');
+  // Registration does not touch the client, so a stub is enough to validate the names.
+  if (allowedTools) createBringServer({} as BringService, 'check', allowedTools);
+  return allowedTools;
 }

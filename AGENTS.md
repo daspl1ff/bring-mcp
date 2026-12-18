@@ -23,6 +23,7 @@ and the public tool catalog.
 | Task                                                   | Start with                                                            |
 | ------------------------------------------------------ | --------------------------------------------------------------------- |
 | Credentials, STDIO startup, version                    | `src/index.ts`, `src/packageInfo.ts`                                  |
+| Local HTTP mode (token, loopback, tool allowlist)      | `src/http.ts`, allowlist check in `src/registerTool.ts`               |
 | Server instructions and tool groups                    | `src/server.ts`, `src/tools/*.ts`                                     |
 | Registration, structured results, per-list write queue | `src/registerTool.ts`                                                 |
 | Shared Zod inputs, outputs, MCP annotations            | `src/schemaShared.ts`, `src/toolSchemas.ts`, `src/toolAnnotations.ts` |

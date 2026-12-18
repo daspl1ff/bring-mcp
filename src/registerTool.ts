@@ -51,6 +51,33 @@ async function inOrder<T>(client: BringService, key: string, action: () => Promi
   }
 }
 
+// Optional per-server tool allowlist. Without one every tool is registered, as upstream.
+const allowlists = new WeakMap<McpServer, ReadonlySet<string>>();
+const knownTools = new WeakMap<McpServer, Set<string>>();
+
+/** Parses BRING_MCP_ALLOWED_TOOLS: unset = no allowlist, set (even blank) = exactly the listed tools. */
+export function toolAllowlistFromEnv(env: Record<string, string | undefined> = process.env): string[] | undefined {
+  const raw = env.BRING_MCP_ALLOWED_TOOLS;
+  if (raw === undefined) return undefined;
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/** Must run before the tools are registered on this server. */
+export function restrictTools(server: McpServer, allowed: Iterable<string>): void {
+  allowlists.set(server, new Set(allowed));
+  knownTools.set(server, new Set());
+}
+
+/** Allowlisted names that no registration attempt on this server matched. */
+export function unknownAllowedTools(server: McpServer): string[] {
+  const allowed = allowlists.get(server);
+  const known = knownTools.get(server);
+  return allowed && known ? [...allowed].filter((name) => !known.has(name)) : [];
+}
+
 export function registerTool<TInput extends ToolInputSchema, TOutput extends ToolOutputSchema>(
   options: RegisterToolOptions<TInput, TOutput>,
 ): void {
@@ -67,6 +94,10 @@ export function registerTool<TInput extends ToolInputSchema, TOutput extends Too
     annotations,
     formatText,
   } = options;
+
+  knownTools.get(server)?.add(name);
+  const allowed = allowlists.get(server);
+  if (allowed && !allowed.has(name)) return;
 
   const callback = async (args: z.output<TInput>, ctx?: ServerContext): Promise<CallToolResult> => {
     try {
